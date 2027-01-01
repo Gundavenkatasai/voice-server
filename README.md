@@ -1,28 +1,22 @@
-# EchoAssist Cloud Voice Server (Exotel + LiveKit + Sarvam AI + Supabase)
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-Because Android blocks third-party apps from injecting local TTS into the cellular microphone uplink (hardware AEC cancels out speaker audio so callers can't hear it), **real two-way AI calls run through this server**.
+# Run and deploy your AI Studio app
 
-## Two-Way Call Flow
-1. User activates 1-tap AI Forwarding inside EchoAssist (`*61*`, `*67*`, `*62*` → `04045900249`).
-2. When a call rings and the user taps **Answer with AI (Cloud)**, EchoAssist rejects with BUSY (`*67*`), so the carrier instantly forwards the caller to **Exotel `04045900249`**.
-3. Exotel streams 8kHz 16-bit PCM audio over WebSocket to `wss://<your-host>/exotel-stream`.
-4. **Greet:** Server synthesizes a Telugu greeting with **Sarvam TTS (`bulbul:v3`)** and streams 320-byte-aligned PCM chunks back to Exotel.
-5. **Listen (VAD + Barge-In):** Server monitors incoming 8kHz PCM energy with pre-roll buffering and silence detection (`VAD_SILENCE_MS`, default `850ms`). If the caller interrupts while the AI is speaking (`ENABLE_BARGE_IN=true`), it sends an Exotel `clear` event immediately.
-6. **Transcribe (`saaras:v3`):** Completed caller utterances are wrapped as WAV and sent to `POST https://api.sarvam.ai/speech-to-text` (`model=saaras:v3`, auto-detecting Telugu/English/Hindi).
-7. **Think & Reply:** Transcript + rolling conversation history go to **Sarvam Chat Completions V2** (`sarvam-105b-conversations`, reusing `SARVAM_API_KEY`; override via `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` for any OpenAI-compatible provider) with a polite, concise Telugu/English assistant persona.
-8. **Speak & Persist:** Replies are sanitized for speech, synthesized via **Sarvam TTS (`bulbul:v3`)**, streamed back to Exotel, and both `caller` and `ai` turns are logged live to Supabase `public.transcript_turns` under a valid `public.calls` UUID.
+This contains everything you need to run your app locally.
 
-## Deploy in 3 Steps (Render / Railway / Cloud Run)
-1. Deploy `/voice-server` (Node.js 18+) and copy `/voice-server/.env.example` keys into your host's **Environment Variables** (`EXOTEL_*`, `LIVEKIT_*`, `SARVAM_API_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_CALL_OWNER_USER_ID` from your `public.profiles.id` UUID).
-2. Verify health: `GET https://<your-host>/health` → returns `{ "ok": true, "sarvamReady": true, "llmReady": true, "supabaseReady": true, ... }`.
-3. In **Exotel Dashboard → App Bazaar → `voiceagent13 Landing Flow` (App ID `1426711`)**, add a **Voicebot / Stream** applet pointing to:
-   ```
-   wss://<your-host>/exotel-stream
-   ```
-   Then tap **Test Call AI Line (`04045900249`)** in EchoAssist!
+View your app in AI Studio: https://ai.studio/apps/d7b7ac52-81ca-426c-abaf-537ab36e6e71
 
-## Local Self-Test
-```bash
-cd voice-server
-npm test
-```
+## Run Locally
+
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+
+
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device
+7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.

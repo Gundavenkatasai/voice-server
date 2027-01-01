@@ -8,8 +8,9 @@ const {
   padPcmToMultiple,
   detectSpeechLanguage,
   VadTurnDetector,
+  PcmFrameAligner,
 } = require("./audio");
-const { sanitizeForSpeech, isUuid, isConfiguredSecret } = require("./services");
+const { sanitizeForSpeech, buildSystemPrompt, isUuid, isConfiguredSecret } = require("./services");
 
 function makePcmFrame(durationMs, amplitude, sampleRate = 8000) {
   const sampleCount = Math.round((sampleRate * durationMs) / 1000);
@@ -142,4 +143,49 @@ test("isUuid and isConfiguredSecret validate safely", () => {
   assert.equal(isConfiguredSecret("YOUR_SARVAM_API_KEY"), false);
   assert.equal(isConfiguredSecret(""), false);
   assert.equal(isConfiguredSecret("sample-nonempty-token"), true);
+});
+
+test("PcmFrameAligner reassembles odd-byte TCP splits into exact 320-byte frames", () => {
+  const aligner = new PcmFrameAligner(320);
+  const original = Buffer.alloc(650);
+  for (let i = 0; i < original.length; i++) original[i] = i & 0xff;
+
+  const emitted = [];
+  emitted.push(...aligner.push(original.subarray(0, 101))); // odd split
+  emitted.push(...aligner.push(original.subarray(101, 333))); // emits first 320 bytes
+  emitted.push(...aligner.push(original.subarray(333))); // emits next 320 bytes
+  const tail = aligner.flush(); // 10 remaining bytes padded to 320
+  if (tail) emitted.push(tail);
+
+  for (const frame of emitted) {
+    assert.equal(frame.length % 320, 0);
+  }
+  const merged = Buffer.concat(emitted);
+  assert.equal(merged.length, 960);
+  assert.deepEqual(merged.subarray(0, 650), original);
+});
+
+test("PcmFrameAligner strips optional leading WAV header from stream", () => {
+  const aligner = new PcmFrameAligner(320);
+  const pcm = makePcmFrame(40, 800); // 640 bytes
+  const wav = createWavBuffer(pcm, 8000, 1);
+
+  const first = aligner.push(wav.subarray(0, 20)); // partial header
+  assert.equal(first.length, 0);
+  const second = aligner.push(wav.subarray(20)); // finishes header + 640 bytes PCM
+  assert.equal(second.length, 1);
+  assert.deepEqual(second[0], pcm);
+  assert.equal(aligner.flush(), null);
+});
+
+test("sanitizeForSpeech replaces em-dashes and symbols cleanly", () => {
+  assert.equal(sanitizeForSpeech("Hello—there! (urgent) • ok"), "Hello, there! urgent ok");
+});
+
+test("buildSystemPrompt enforces concise natural Telugu/English style", () => {
+  const prompt = buildSystemPrompt("Sai", "Leave deliveries at gate.");
+  assert.ok(prompt.includes("Kavitha"));
+  assert.ok(prompt.includes("హలో అండి"));
+  assert.ok(prompt.includes("Leave deliveries at gate."));
+  assert.ok(prompt.includes("8 to 20 words"));
 });

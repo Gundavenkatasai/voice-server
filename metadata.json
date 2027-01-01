@@ -1,0 +1,6 @@
+{
+  "name": "EchoAssist",
+  "description": "Clean-room personal AI call assistant with live screening transcripts, multilingual Telugu/Hindi/English call simulation, post-call summaries, rules & privacy controls backed by Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

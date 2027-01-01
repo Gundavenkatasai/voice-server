@@ -199,6 +199,140 @@ class VadTurnDetector {
   }
 }
 
+/**
+ * Byte-alignment buffer for raw streamed 16-bit mono PCM chunks (e.g. from Sarvam HTTP stream).
+ * TCP packets can split mid-sample (odd byte counts), which shifts 16-bit samples and turns
+ * speech into robotic static. This aligner guarantees every emitted chunk is an exact multiple
+ * of `alignment` bytes (320 bytes for Exotel) and safely strips an optional leading WAV header.
+ */
+class PcmFrameAligner {
+  constructor(alignment = EXOTEL_CHUNK_ALIGNMENT) {
+    this.alignment = Math.max(BYTES_PER_SAMPLE, alignment);
+    this.pending = Buffer.alloc(0);
+    this.checkedHeader = false;
+  }
+
+  push(chunk) {
+    if (!chunk || chunk.length === 0) return [];
+    let combined = this.pending.length > 0 ? Buffer.concat([this.pending, chunk]) : chunk;
+
+    if (!this.checkedHeader) {
+      if (combined.length < 12) {
+        this.pending = combined;
+        return [];
+      }
+      if (combined.toString("ascii", 0, 4) === "RIFF" && combined.toString("ascii", 8, 12) === "WAVE") {
+        // Wait until at least standard 44 bytes arrive before stripping WAV header
+        if (combined.length < 44) {
+          this.pending = combined;
+          return [];
+        }
+        combined = stripWavHeader(combined);
+      }
+      this.checkedHeader = true;
+    }
+
+    const usableBytes = Math.floor(combined.length / this.alignment) * this.alignment;
+    if (usableBytes === 0) {
+      this.pending = combined;
+      return [];
+    }
+
+    const aligned = combined.subarray(0, usableBytes);
+    this.pending = combined.subarray(usableBytes);
+    return [aligned];
+  }
+
+  flush() {
+    if (this.pending.length === 0) return null;
+    const remainder = this.pending;
+    this.pending = Buffer.alloc(0);
+    // Discard stray odd byte if a truncated stream ends mid-sample before padding
+    const evenBytes = remainder.length - (remainder.length % BYTES_PER_SAMPLE);
+    if (evenBytes === 0) return null;
+    return padPcmToMultiple(remainder.subarray(0, evenBytes), this.alignment);
+  }
+}
+
+/**
+ * Linear PCM resamplers (16-bit signed LE mono) adapted from exotel/Agent-Stream (MIT License).
+ */
+function resample8kTo16k(buffer) {
+  const inSamples = Math.floor(buffer.length / BYTES_PER_SAMPLE);
+  const out = Buffer.alloc(inSamples * 2 * BYTES_PER_SAMPLE);
+  for (let i = 0; i < inSamples; i++) {
+    const sample = buffer.readInt16LE(i * BYTES_PER_SAMPLE);
+    out.writeInt16LE(sample, i * 4);
+    out.writeInt16LE(sample, i * 4 + 2);
+  }
+  return out;
+}
+
+function resample24kTo16k(buffer) {
+  const inSamples = Math.floor(buffer.length / BYTES_PER_SAMPLE);
+  const outSamples = Math.floor((inSamples * 16) / 24);
+  const out = Buffer.alloc(outSamples * BYTES_PER_SAMPLE);
+  for (let i = 0; i < outSamples; i++) {
+    const srcIdx = (i * 24) / 16;
+    const idx = Math.floor(srcIdx);
+    const frac = srcIdx - idx;
+    const s0 = idx < inSamples ? buffer.readInt16LE(idx * BYTES_PER_SAMPLE) : 0;
+    const s1 = idx + 1 < inSamples ? buffer.readInt16LE((idx + 1) * BYTES_PER_SAMPLE) : s0;
+    const sample = Math.max(-32768, Math.min(32767, Math.round(s0 + frac * (s1 - s0))));
+    out.writeInt16LE(sample, i * BYTES_PER_SAMPLE);
+  }
+  return out;
+}
+
+function resample24kTo8k(buffer) {
+  const inSamples = Math.floor(buffer.length / BYTES_PER_SAMPLE);
+  const outSamples = Math.floor((inSamples * 8) / 24);
+  const out = Buffer.alloc(outSamples * BYTES_PER_SAMPLE);
+  for (let i = 0; i < outSamples; i++) {
+    const srcIdx = (i * 24) / 8;
+    const idx = Math.min(Math.floor(srcIdx), Math.max(0, inSamples - 1));
+    const sample = inSamples > 0 ? buffer.readInt16LE(idx * BYTES_PER_SAMPLE) : 0;
+    out.writeInt16LE(sample, i * BYTES_PER_SAMPLE);
+  }
+  return out;
+}
+
+function resample16kTo8k(buffer) {
+  const inSamples = Math.floor(buffer.length / BYTES_PER_SAMPLE);
+  const outSamples = Math.floor(inSamples / 2);
+  const out = Buffer.alloc(outSamples * BYTES_PER_SAMPLE);
+  for (let i = 0; i < outSamples; i++) {
+    const s0 = buffer.readInt16LE(i * 4);
+    const s1 = buffer.readInt16LE(i * 4 + 2);
+    out.writeInt16LE(Math.round((s0 + s1) / 2), i * BYTES_PER_SAMPLE);
+  }
+  return out;
+}
+
+function resamplePcm(buffer, fromRate, toRate) {
+  if (!buffer || buffer.length === 0 || fromRate === toRate) return buffer || Buffer.alloc(0);
+  if (fromRate === 8000 && toRate === 16000) return resample8kTo16k(buffer);
+  if (fromRate === 16000 && toRate === 8000) return resample16kTo8k(buffer);
+  if (fromRate === 24000 && toRate === 16000) return resample24kTo16k(buffer);
+  if (fromRate === 24000 && toRate === 8000) return resample24kTo8k(buffer);
+  return buffer;
+}
+
+/**
+ * Splits PCM into fixed Exotel-aligned frames, returning `{ chunks, remainder }`.
+ * Adapted from exotel/Agent-Stream (MIT License).
+ */
+function chunkForExotel(buffer, chunkBytes = 1600) {
+  const alignedSize = Math.max(EXOTEL_CHUNK_ALIGNMENT, chunkBytes - (chunkBytes % EXOTEL_CHUNK_ALIGNMENT));
+  const chunks = [];
+  let offset = 0;
+  while (offset + alignedSize <= buffer.length) {
+    chunks.push(buffer.subarray(offset, offset + alignedSize));
+    offset += alignedSize;
+  }
+  return { chunks, remainder: buffer.subarray(offset) };
+}
+
 module.exports = {
   DEFAULT_SAMPLE_RATE,
   BYTES_PER_SAMPLE,
@@ -210,4 +344,11 @@ module.exports = {
   padPcmToMultiple,
   detectSpeechLanguage,
   VadTurnDetector,
+  PcmFrameAligner,
+  resample8kTo16k,
+  resample16kTo8k,
+  resample24kTo16k,
+  resample24kTo8k,
+  resamplePcm,
+  chunkForExotel,
 };
